@@ -1,8 +1,7 @@
 use ::std::cmp::Ordering;
 
 fn main() {
-    let program =
-        std::fs::read_to_string("../input/aoc2026_d02_p01").expect("Failed to read input");
+    let program = std::fs::read_to_string("../input/aoc2026_d02").expect("Failed to read input");
 
     let mut steps: usize = 0;
     let mut previous: char = 'r';

@@ -1,7 +1,7 @@
 use ::std::collections::HashMap;
 
 fn main() {
-    let data = std::fs::read_to_string("../input/aoc2026_d01_p01").expect("Failed to read input");
+    let data = std::fs::read_to_string("../input/aoc2026_d01").expect("Failed to read input");
 
     let lines = data.lines();
     let mut mapping = HashMap::<u32, u32>::new();
