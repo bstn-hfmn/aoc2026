@@ -1,22 +1,29 @@
-use ::std::{collections::HashSet, fmt::Display};
+use ::std::fmt::Display;
 
 fn main() {
     let data = std::fs::read_to_string("../input/aoc2026_d04").expect("Failed to read input");
-
     let mut sum: usize = 0;
     for line in data.lines() {
         let sequence = InstructionSequence::from(line);
         let shortest = sequence
             .shortest_sequence()
-            .expect("Failed to get shortest sequence");
+            .expect("Failed to get shortest sequence (p1)");
 
         sum += shortest.length();
     }
 
     println!("Part 1: {sum}");
+
+    let joined: String = data.lines().collect();
+    let sequence = InstructionSequence::from(joined);
+    let shortest = sequence
+        .shortest_sequence()
+        .expect("Failed to get shortest sequence (p2)");
+
+    println!("Part 2: {}", shortest.length());
 }
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy, Hash)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Hash, PartialOrd, Ord)]
 enum Instruction {
     Red,
     Orange,
@@ -76,47 +83,45 @@ impl InstructionSequence {
     }
 
     fn shortest_sequence(&self) -> Option<InstructionSequence> {
-        let known: HashSet<Instruction> = self
+        let fallback: Instruction = self
             .instructions
             .iter()
             .copied()
-            .filter(|i| *i != Instruction::Wildcard)
-            .collect();
+            .find(|&i| i != Instruction::Wildcard)
+            .unwrap_or(Instruction::Red);
 
-        if known.is_empty() {
-            return Some(InstructionSequence::from("r"));
-        }
+        for len in 1..=self.length().max(1) {
+            let mut compatible: bool = true;
+            let mut candidate: Vec<Option<Instruction>> = vec![None; len];
 
-        let mut shortest: Option<InstructionSequence> = None;
-        let mut stack: Vec<InstructionSequence> = known
-            .iter()
-            .copied()
-            .map(|i| InstructionSequence::from(vec![i]))
-            .collect();
+            for (i, &instruction) in self.instructions.iter().enumerate() {
+                if instruction == Instruction::Wildcard {
+                    continue;
+                }
 
-        while let Some(sequence) = stack.pop() {
-            if self.constructible_from(&sequence)
-                && (shortest
-                    .as_ref()
-                    .is_some_and(|shortest| sequence.length() < shortest.length())
-                    || shortest.is_none())
-            {
-                shortest = Some(sequence.clone());
+                let slot = &mut candidate[i % len];
+                if slot.is_some_and(|slot| slot != instruction) {
+                    compatible = false;
+                    break;
+                }
+
+                *slot = Some(instruction);
             }
 
-            if sequence.length() >= self.length() {
-                continue;
-            }
+            if compatible {
+                let sequence = InstructionSequence::from(
+                    candidate
+                        .into_iter()
+                        .map(|slot| slot.unwrap_or(fallback))
+                        .collect::<Vec<Instruction>>(),
+                );
 
-            for instruction in &known {
-                let mut snapshot = sequence.clone();
-                snapshot.instructions.push(*instruction);
-
-                stack.push(snapshot);
+                assert!(self.constructible_from(&sequence));
+                return Some(sequence);
             }
         }
 
-        shortest
+        None
     }
 }
 
