@@ -9,8 +9,12 @@ fn main() {
     }
 
     let microwave = Microwave::from(buttons);
-    let reachable: Vec<i32> = microwave.reachable_digits_by_presses(3);
-    println!("Part 1: {}", reachable.iter().sum::<i32>());
+
+    let reachable_low: Vec<i32> = microwave.reachable_digits_by_presses(3);
+    println!("Part 1: {}", reachable_low.iter().sum::<i32>());
+
+    let reachable_all: Vec<i32> = microwave.reachable();
+    println!("Part 2: {}", reachable_all.iter().sum::<i32>());
 }
 
 #[derive(Debug)]
@@ -69,76 +73,116 @@ struct Microwave {
 }
 
 impl Microwave {
-    fn run_once(&self, indices: &[usize]) -> i32 {
-        let mut result: String = String::from("0");
+    fn press(&self, display: &str, button: &Button) -> String {
+        let mut result: String = String::from(display);
 
-        for index in indices {
-            match &self.buttons[*index] {
-                Button::Octal => {
-                    let number: i32 = result.parse().expect("Failed to parse for octal");
+        match button {
+            Button::Octal => {
+                let number: i32 = result.parse().expect("Failed to parse for octal");
+                let octal: String = format!("{number:o}");
+                if octal.len() <= 4 {
                     result.clear();
                     result.push_str(&format!("{number:o}"));
                 }
+            }
 
-                Button::Backspace => {
-                    if result.len() == 1 {
-                        result.clear();
-                        result.push('0');
-                    } else {
-                        result.pop();
+            Button::Backspace => {
+                if result.len() == 1 {
+                    result.clear();
+                    result.push('0');
+                } else {
+                    result.pop();
+                }
+            }
+
+            Button::Number(i) => {
+                if result.len() == 1 && result.starts_with("0") {
+                    result.clear();
+                    result.push_str(&i.to_string());
+                } else {
+                    let mut temporary: String = result.clone();
+                    temporary.push_str(&i.to_string());
+
+                    if temporary.len() <= 4 {
+                        result = temporary;
                     }
                 }
+            }
 
-                Button::Number(i) => {
-                    if result.len() == 1 && result.starts_with("0") {
-                        result.clear();
-                        result.push_str(&i.to_string());
-                    } else {
-                        result.push_str(&i.to_string());
-                    }
-                }
+            Button::Multiply(i) => {
+                let number: i32 = result.parse().expect("Failed to parse for multiply");
+                let product: i32 = number * i;
 
-                Button::Multiply(i) => {
-                    let number: i32 = result.parse().expect("Failed to parse for multiply");
-                    let product: i32 = number * i;
-
+                if product <= 9999 {
                     result.clear();
                     result.push_str(&product.to_string());
                 }
+            }
 
-                Button::Divide(i) => {
-                    let number: i32 = result.parse().expect("Failed to parse for multiply");
-                    let product: i32 = number / i;
+            Button::Divide(i) => {
+                let number: i32 = result.parse().expect("Failed to parse for multiply");
+                let product: i32 = number / i;
 
+                if product <= 9999 {
                     result.clear();
                     result.push_str(&product.to_string());
                 }
+            }
 
-                Button::Swap(from, to) => {
-                    result = result.replace(&from.to_string(), &to.to_string());
+            Button::Swap(from, to) => {
+                let swapped: String = result.replace(&from.to_string(), &to.to_string());
+                if swapped.len() <= 4 {
+                    result = swapped;
                 }
-            };
+            }
         }
 
-        result.parse().expect("Failed to parse the final result")
+        result
+    }
+
+    fn reachable(&self) -> Vec<i32> {
+        let mut seen = HashSet::from([String::from("0")]);
+        let mut stack = Vec::from([String::from("0")]);
+        let mut reachable = HashSet::from([0]);
+
+        while let Some(state) = stack.pop() {
+            for button in &self.buttons {
+                let display = self.press(&state, button);
+
+                if let Ok(value) = display.parse::<i32>() {
+                    reachable.insert(value);
+                }
+
+                if seen.insert(display.clone()) {
+                    stack.push(display);
+                }
+            }
+        }
+
+        let mut result: Vec<i32> = reachable.into_iter().collect();
+        result.sort_unstable();
+        result
     }
 
     fn reachable_digits_by_presses(&self, presses: usize) -> Vec<i32> {
-        let mut stack: Vec<Vec<usize>> = (0..self.buttons.len()).map(|index| vec![index]).collect();
-        let mut reachable = HashSet::new();
+        let mut reachable = HashSet::from([0]);
+        let mut states: HashSet<String> = HashSet::from([String::from("0")]);
 
-        while let Some(indices) = stack.pop() {
-            reachable.insert(self.run_once(&indices));
-            if indices.len() >= presses {
-                continue;
+        for _ in 0..presses {
+            let mut next: HashSet<String> = HashSet::new();
+
+            for state in &states {
+                for button in &self.buttons {
+                    let display = self.press(state, button);
+                    if let Ok(value) = display.parse::<i32>() {
+                        reachable.insert(value);
+                    }
+
+                    next.insert(display);
+                }
             }
 
-            for index in 0..self.buttons.len() {
-                let mut permuated: Vec<usize> = indices.clone();
-                permuated.push(index);
-
-                stack.push(permuated);
-            }
+            states = next;
         }
 
         let mut result: Vec<i32> = reachable.into_iter().collect();
