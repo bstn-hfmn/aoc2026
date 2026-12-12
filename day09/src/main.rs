@@ -8,14 +8,7 @@ fn main() {
 
     let mut board = Mainboard::from(data.lines());
 
-    println!("------ Original ------");
-    println!("{board}");
-    println!("time (original): {}", board.print_time());
-
     board.deduce();
-
-    println!("------ Deduced ------");
-    println!("{board}");
     println!("time (repaired): {}", board.print_time());
 }
 
@@ -44,17 +37,38 @@ impl Direction {
     const ABOVE_LEFT: Self = Self(Direction::ABOVE.0 | Direction::LEFT.0);
 
     fn opposite(self) -> Self {
-        match self {
-            Self::LEFT => Self::RIGHT,
-            Self::RIGHT => Self::LEFT,
-            Self::ABOVE => Self::BELOW,
-            Self::BELOW => Self::ABOVE,
-            _ => unreachable!(),
-        }
+        Self(((self.0 & 0b0101) << 1) | ((self.0 & 0b1010) >> 1))
+    }
+
+    fn perpendicular(self) -> Self {
+        Self(!self.0 & 0b1111)
     }
 
     fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
+    }
+
+    fn directions(self) -> impl Iterator<Item = Self> {
+        [Self::LEFT, Self::RIGHT, Self::BELOW, Self::ABOVE]
+            .into_iter()
+            .filter(move |direction| self.contains(*direction))
+    }
+
+    fn components(self) -> Option<(Self, Self)> {
+        let mut directions = self.directions();
+        Some((directions.next()?, directions.next()?))
+    }
+}
+
+impl From<Trace> for Direction {
+    fn from(value: Trace) -> Self {
+        match value {
+            Trace::Obstruction => Direction(0),
+            Trace::Damaged => Direction(0),
+            Trace::Vertical => Direction::ABOVE | Direction::BELOW,
+            Trace::Horizontal => Direction::LEFT | Direction::RIGHT,
+            Trace::Corner(direction) => direction,
+        }
     }
 }
 
@@ -194,136 +208,40 @@ impl Mainboard {
 
     fn placeables(&self, cell: Cell) -> Vec<Trace> {
         let neighbours = self.neighbours(cell);
-
-        let below: Option<&Trace> = neighbours.get(&Direction::BELOW).copied();
-        let above: Option<&Trace> = neighbours.get(&Direction::ABOVE).copied();
-        let left: Option<&Trace> = neighbours.get(&Direction::LEFT).copied();
-        let right: Option<&Trace> = neighbours.get(&Direction::RIGHT).copied();
-
         let candidates = [
             Trace::Horizontal,
             Trace::Vertical,
-            Trace::Corner(Direction::BELOW | Direction::RIGHT),
-            Trace::Corner(Direction::BELOW | Direction::LEFT),
-            Trace::Corner(Direction::ABOVE | Direction::RIGHT),
-            Trace::Corner(Direction::ABOVE | Direction::LEFT),
+            Trace::Corner(Direction::BELOW_RIGHT),
+            Trace::Corner(Direction::BELOW_LEFT),
+            Trace::Corner(Direction::ABOVE_LEFT),
+            Trace::Corner(Direction::ABOVE_RIGHT),
         ];
 
-        let corner = |candidate: Trace,
-                      outgoing: (Direction, Direction),
-                      opposite: (Direction, Direction),
-                      placeables: &mut Vec<Trace>| {
-            let (d1, d2) = outgoing;
-            let (o1, o2) = opposite;
+        candidates
+            .into_iter()
+            .filter_map(|candidate| {
+                let outgoing = Direction::from(candidate);
+                let (d0, d1) = outgoing.components()?;
 
-            let out1 = neighbours.get(&d1).copied();
-            let out2 = neighbours.get(&d2).copied();
+                let out1 = neighbours.get(&d0)?;
+                let out2 = neighbours.get(&d1)?;
 
-            let opp1 = neighbours.get(&o1).copied();
-            let opp2 = neighbours.get(&o2).copied();
+                let (o0, o1) = outgoing.perpendicular().components()?;
+                let opposite = [o0, o1].into_iter().all(|direction| {
+                    neighbours
+                        .get(&direction)
+                        .is_none_or(|trace| !trace.connections().contains(direction.opposite()))
+                });
 
-            let opposite: bool = (opp1.is_none()
-                || opp1.is_some_and(|o| !o.connections().contains(o1.opposite())))
-                && (opp2.is_none()
-                    || opp2.is_some_and(|o| !o.connections().contains(o2.opposite())));
+                let connects_out1 = Trace::connectable(&candidate, out1, d0);
+                let connects_out2 = Trace::connectable(&candidate, out2, d1);
 
-            if let (Some(out1), Some(out2)) = (out1, out2) {
-                let connects_out1 = Trace::connectable(&candidate, out1, d1);
-                let connects_out2 = Trace::connectable(&candidate, out2, d2);
+                let outgoing = (connects_out1 || *out1 == &Trace::Damaged)
+                    && (connects_out2 || *out2 == &Trace::Damaged);
 
-                if opposite
-                    && ((connects_out1 && connects_out2)
-                        || (connects_out1 && *out2 == Trace::Damaged)
-                        || (connects_out2 && *out1 == Trace::Damaged)
-                        || (*out1 == Trace::Damaged && *out2 == Trace::Damaged))
-                {
-                    placeables.push(candidate);
-                }
-            }
-        };
-
-        let mut placeables: Vec<Trace> = Vec::new();
-        for candidate in candidates {
-            match candidate {
-                Trace::Horizontal if let (Some(left), Some(right)) = (left, right) => {
-                    let connects_left = Trace::connectable(&candidate, left, Direction::LEFT);
-                    let connects_right = Trace::connectable(&candidate, right, Direction::RIGHT);
-
-                    let opposite: bool = (above.is_none()
-                        || above.is_some_and(|a| !a.connections().contains(Direction::BELOW)))
-                        && (below.is_none()
-                            || below.is_some_and(|b| !b.connections().contains(Direction::ABOVE)));
-
-                    if opposite
-                        && ((connects_left && connects_right)
-                            || (connects_left && *right == Trace::Damaged)
-                            || (connects_right && *left == Trace::Damaged)
-                            || (*left == Trace::Damaged && *right == Trace::Damaged))
-                    {
-                        placeables.push(candidate);
-                    }
-                }
-
-                Trace::Vertical if let (Some(above), Some(below)) = (above, below) => {
-                    let connects_above = Trace::connectable(&candidate, above, Direction::ABOVE);
-                    let connects_below = Trace::connectable(&candidate, below, Direction::BELOW);
-
-                    let opposite: bool = (left.is_none()
-                        || left.is_some_and(|l| !l.connections().contains(Direction::RIGHT)))
-                        && (right.is_none()
-                            || right.is_some_and(|r| !r.connections().contains(Direction::LEFT)));
-
-                    if opposite
-                        && ((connects_above && connects_below)
-                            || (connects_above && *below == Trace::Damaged)
-                            || (connects_below && *above == Trace::Damaged)
-                            || (*above == Trace::Damaged && *below == Trace::Damaged))
-                    {
-                        placeables.push(candidate);
-                    }
-                }
-
-                Trace::Corner(Direction::BELOW_RIGHT) => {
-                    corner(
-                        candidate,
-                        (Direction::BELOW, Direction::RIGHT),
-                        (Direction::ABOVE, Direction::LEFT),
-                        &mut placeables,
-                    );
-                }
-
-                Trace::Corner(Direction::BELOW_LEFT) => {
-                    corner(
-                        candidate,
-                        (Direction::BELOW, Direction::LEFT),
-                        (Direction::ABOVE, Direction::RIGHT),
-                        &mut placeables,
-                    );
-                }
-
-                Trace::Corner(Direction::ABOVE_LEFT) => {
-                    corner(
-                        candidate,
-                        (Direction::ABOVE, Direction::LEFT),
-                        (Direction::BELOW, Direction::RIGHT),
-                        &mut placeables,
-                    );
-                }
-
-                Trace::Corner(Direction::ABOVE_RIGHT) => {
-                    corner(
-                        candidate,
-                        (Direction::ABOVE, Direction::RIGHT),
-                        (Direction::BELOW, Direction::LEFT),
-                        &mut placeables,
-                    );
-                }
-
-                _ => {}
-            };
-        }
-
-        placeables
+                (opposite && outgoing).then_some(candidate)
+            })
+            .collect()
     }
 
     fn deduce(&mut self) {
@@ -340,10 +258,8 @@ impl Mainboard {
                     let placeables = self.placeables(Cell(row, col));
                     if placeables.len() == 1 {
                         let placeable = placeables.first().unwrap();
-
                         self.board[row][col] = *placeable;
                         changed = true;
-                        break;
                     }
                 }
             }
