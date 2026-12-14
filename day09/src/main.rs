@@ -367,58 +367,48 @@ impl Mainboard {
     }
 
     fn repair(&mut self) {
-        if let Some(damaged) = self.get_damaged() {
-            let mut stack: Vec<(Mainboard, Cell)> = Vec::new();
-            let Cell(row, col) = *damaged.first().unwrap();
+        let branch = |board: &Mainboard, stack: &mut Vec<(Mainboard, Cell, Vec<Cell>)>| -> bool {
+            if let Some(d) = board.get_damaged() {
+                let Cell(br, bc) = *d.first().unwrap();
+                let placeables = board.placeables(Cell(br, bc));
 
-            let placeables = self.placeables(Cell(row, col));
-            for placeable in placeables {
-                let mut attempt = self.clone();
-                attempt.board[row][col] = placeable;
-                stack.push((attempt, Cell(row, col)));
+                for placeable in placeables {
+                    let mut attempt = board.clone();
+                    attempt.board[br][bc] = placeable;
+                    stack.push((attempt, Cell(br, bc), d.clone()));
+                }
+
+                true
+            } else {
+                false
             }
+        };
 
-            while let Some((mut board, cell)) = stack.pop() {
-                match board.deduce(damaged.iter()) {
-                    Ok(_) => {
-                        if board.is_shorted(cell) {
-                            continue;
-                        } else {
-                            if let Some(d) = board.get_damaged() {
-                                let Cell(br, bc) = *d.first().unwrap();
-                                let placeables = board.placeables(Cell(br, bc));
-                                for placeable in placeables {
-                                    let mut attempt = board.clone();
-                                    attempt.board[br][bc] = placeable;
-                                    stack.push((attempt, Cell(br, bc)));
-                                }
-                            } else {
-                                self.board = board.board;
-                                break;
-                            }
-                        }
-                    }
-                    Err(Deduction::Exhausted) => {
-                        if let Some(d) = board.get_damaged() {
-                            let Cell(br, bc) = *d.first().unwrap();
-                            let placeables = board.placeables(Cell(br, bc));
-                            for placeable in placeables {
-                                let mut attempt = board.clone();
-                                attempt.board[br][bc] = placeable;
-                                stack.push((attempt, Cell(br, bc)));
-                            }
-                        } else {
+        let mut stack: Vec<(Mainboard, Cell, Vec<Cell>)> = Vec::new();
+        if !branch(self, &mut stack) {
+            return;
+        }
+
+        while let Some((mut board, cell, damaged)) = stack.pop() {
+            match board.deduce(damaged.iter()) {
+                Ok(_) => {
+                    if board.is_shorted(cell) {
+                        continue;
+                    } else {
+                        if !branch(&board, &mut stack) {
                             self.board = board.board;
                             break;
                         }
                     }
-                    Err(Deduction::Shorted) => continue,
-                    Err(Deduction::Unsolvable) => continue,
                 }
-            }
-
-            if self.board[row][col] == Trace::Damaged {
-                panic!("Board is unsolvable");
+                Err(Deduction::Exhausted) => {
+                    if !branch(&board, &mut stack) {
+                        self.board = board.board;
+                        break;
+                    }
+                }
+                Err(Deduction::Shorted) => continue,
+                Err(Deduction::Unsolvable) => continue,
             }
         }
     }
