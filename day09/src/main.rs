@@ -1,6 +1,7 @@
 use ::std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     fmt::{Debug, Display},
+    rc::Rc,
 };
 
 fn main() {
@@ -8,11 +9,23 @@ fn main() {
 
     let mut board = Mainboard::from(data.lines());
 
-    board.deduce();
+    let coordinates = Rc::clone(&board.coordinates);
+    loop {
+        match board.deduce(coordinates.iter()) {
+            Ok(_) => continue,
+            Err(Deduction::Exhausted) => break,
+            Err(Deduction::Shorted) => panic!("Board is shorted"),
+            Err(Deduction::Unsolvable) => panic!("Board is unsolvable"),
+        }
+    }
+
+    println!("time (deduced): {}", board.print_time());
+
+    board.repair();
     println!("time (repaired): {}", board.print_time());
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Trace {
     Obstruction,
     Damaged,
@@ -57,6 +70,24 @@ impl Direction {
     fn components(self) -> Option<(Self, Self)> {
         let mut directions = self.directions();
         Some((directions.next()?, directions.next()?))
+    }
+
+    fn offset(self, cell: Cell) -> Cell {
+        match self {
+            Direction::LEFT => Cell(cell.0, cell.1 - 1),
+            Direction::RIGHT => Cell(cell.0, cell.1 + 1),
+
+            Direction::BELOW => Cell(cell.0 + 1, cell.1),
+            Direction::ABOVE => Cell(cell.0 - 1, cell.1),
+
+            Direction::BELOW_LEFT => Cell(cell.0 + 1, cell.1 - 1),
+            Direction::BELOW_RIGHT => Cell(cell.0 + 1, cell.1 + 1),
+
+            Direction::ABOVE_LEFT => Cell(cell.0 - 1, cell.1 - 1),
+            Direction::ABOVE_RIGHT => Cell(cell.0 - 1, cell.1 + 1),
+
+            _ => Cell(cell.0, cell.1),
+        }
     }
 }
 
@@ -128,8 +159,8 @@ impl Trace {
         }
     }
 
-    fn connectable(&self, other: &Trace, to: Direction) -> bool {
-        self.connections().contains(to) && other.connections().contains(to.opposite())
+    fn connectable(&self, port: Direction, other: &Trace) -> bool {
+        self.connections().contains(port) && other.connections().contains(port.opposite())
     }
 }
 
@@ -151,11 +182,26 @@ impl From<char> for Trace {
 
 #[derive(Debug, Clone)]
 struct Mainboard {
+    num_connectable: usize,
+    coordinates: Rc<[Cell]>,
     board: Vec<Vec<Trace>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Cell(usize, usize);
+
+enum Deduction {
+    Shorted,
+    Exhausted,
+    Unsolvable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Modification {
+    cell: Cell,
+    from: Trace,
+    to: Trace,
+}
 
 impl Mainboard {
     fn print_time(&self) -> usize {
@@ -179,7 +225,7 @@ impl Mainboard {
         (self.board.len(), self.board[0].len())
     }
 
-    fn neighbours(&self, cell: Cell) -> HashMap<Direction, &Trace> {
+    fn neighbours(&self, cell: Cell) -> HashMap<Direction, Trace> {
         let (num_rows, num_columns) = self.dimensions();
 
         let Cell(row, column) = cell;
@@ -190,7 +236,7 @@ impl Mainboard {
             (Direction::RIGHT, Cell(row, column.saturating_add(1))),
         ];
 
-        let mut neighbours: HashMap<Direction, &Trace> = HashMap::new();
+        let mut neighbours: HashMap<Direction, Trace> = HashMap::new();
         for (direction, cell) in candidates {
             match direction {
                 Direction::ABOVE if row == 0 => continue,
@@ -200,7 +246,7 @@ impl Mainboard {
                 _ => {}
             };
 
-            neighbours.insert(direction, self.get(cell).unwrap());
+            neighbours.insert(direction, *self.get(cell).unwrap());
         }
 
         neighbours
@@ -233,39 +279,153 @@ impl Mainboard {
                         .is_none_or(|trace| !trace.connections().contains(direction.opposite()))
                 });
 
-                let connects_out1 = Trace::connectable(&candidate, out1, d0);
-                let connects_out2 = Trace::connectable(&candidate, out2, d1);
+                let connects_out1 = candidate.connectable(d0, out1);
+                let connects_out2 = candidate.connectable(d1, out2);
 
-                let outgoing = (connects_out1 || *out1 == &Trace::Damaged)
-                    && (connects_out2 || *out2 == &Trace::Damaged);
+                let outgoing = (connects_out1 || *out1 == Trace::Damaged)
+                    && (connects_out2 || *out2 == Trace::Damaged);
 
                 (opposite && outgoing).then_some(candidate)
             })
             .collect()
     }
 
-    fn deduce(&mut self) {
-        let (num_rows, num_columns) = self.dimensions();
+    fn deduce<'a>(
+        &mut self,
+        cells: impl Iterator<Item = &'a Cell>,
+    ) -> Result<Vec<Cell>, Deduction> {
+        let mut changed: Vec<Cell> = Vec::new();
+        for cell in cells.copied() {
+            let Cell(row, col) = cell;
+            if self.board[row][col] != Trace::Damaged {
+                continue;
+            }
+
+            let placeables = self.placeables(cell);
+            match placeables.as_slice() {
+                [] => return Err(Deduction::Unsolvable),
+                [only] => {
+                    changed.push(cell);
+                    self.board[row][col] = *only;
+
+                    if self.is_shorted(cell) {
+                        for change in changed {
+                            self.board[change.0][change.1] = Trace::Damaged;
+                        }
+
+                        return Err(Deduction::Shorted);
+                    }
+                }
+                _ => continue,
+            }
+        }
+
+        if changed.is_empty() {
+            Err(Deduction::Exhausted)
+        } else {
+            Ok(changed)
+        }
+    }
+
+    fn is_shorted(&self, start: Cell) -> bool {
+        let Some(mut dir) = self.board[start.0][start.1]
+            .connections()
+            .directions()
+            .next()
+        else {
+            return false;
+        };
+
+        let (mut cell, mut len) = (start, 1);
         loop {
-            let mut changed: bool = false;
+            let next = dir.offset(cell);
+            let back = dir.opposite();
 
-            for row in 0..num_rows {
-                for col in 0..num_columns {
-                    if self.board[row][col] != Trace::Damaged {
-                        continue;
-                    }
+            if next == start {
+                let trace = self.board[start.0][start.1];
+                return trace.connections().contains(back) && len < self.num_connectable;
+            }
 
-                    let placeables = self.placeables(Cell(row, col));
-                    if placeables.len() == 1 {
-                        let placeable = placeables.first().unwrap();
-                        self.board[row][col] = *placeable;
-                        changed = true;
+            if let Some(trace) = self.get(next)
+                && trace.connections().contains(back)
+                && let Some(out) = trace.connections().directions().find(|&dir| dir != back)
+            {
+                cell = next;
+                dir = out;
+                len += 1;
+            } else {
+                return false;
+            }
+        }
+    }
+
+    fn get_damaged(&self) -> Option<Vec<Cell>> {
+        let damaged = self
+            .coordinates
+            .iter()
+            .copied()
+            .filter(|&Cell(row, col)| self.board[row][col] == Trace::Damaged)
+            .collect::<Vec<Cell>>();
+        if damaged.is_empty() {
+            None
+        } else {
+            Some(damaged)
+        }
+    }
+
+    fn repair(&mut self) {
+        if let Some(damaged) = self.get_damaged() {
+            let mut stack: Vec<(Mainboard, Cell)> = Vec::new();
+            let Cell(row, col) = *damaged.first().unwrap();
+
+            let placeables = self.placeables(Cell(row, col));
+            for placeable in placeables {
+                let mut attempt = self.clone();
+                attempt.board[row][col] = placeable;
+                stack.push((attempt, Cell(row, col)));
+            }
+
+            while let Some((mut board, cell)) = stack.pop() {
+                match board.deduce(damaged.iter()) {
+                    Ok(_) => {
+                        if board.is_shorted(cell) {
+                            continue;
+                        } else {
+                            if let Some(d) = board.get_damaged() {
+                                let Cell(br, bc) = *d.first().unwrap();
+                                let placeables = board.placeables(Cell(br, bc));
+                                for placeable in placeables {
+                                    let mut attempt = board.clone();
+                                    attempt.board[br][bc] = placeable;
+                                    stack.push((attempt, Cell(br, bc)));
+                                }
+                            } else {
+                                self.board = board.board;
+                                break;
+                            }
+                        }
                     }
+                    Err(Deduction::Exhausted) => {
+                        if let Some(d) = board.get_damaged() {
+                            let Cell(br, bc) = *d.first().unwrap();
+                            let placeables = board.placeables(Cell(br, bc));
+                            for placeable in placeables {
+                                let mut attempt = board.clone();
+                                attempt.board[br][bc] = placeable;
+                                stack.push((attempt, Cell(br, bc)));
+                            }
+                        } else {
+                            self.board = board.board;
+                            break;
+                        }
+                    }
+                    Err(Deduction::Shorted) => continue,
+                    Err(Deduction::Unsolvable) => continue,
                 }
             }
 
-            if !changed {
-                break;
+            if self.board[row][col] == Trace::Damaged {
+                panic!("Board is unsolvable");
             }
         }
     }
@@ -274,10 +434,31 @@ impl Mainboard {
 impl<'a> From<std::str::Lines<'a>> for Mainboard {
     fn from(lines: std::str::Lines<'a>) -> Self {
         let board = lines
-            .map(|l| l.chars().map(Trace::from).collect())
+            .map(|l| l.chars().map(Trace::from).collect::<Vec<_>>())
             .collect::<Vec<_>>();
 
-        Mainboard { board }
+        let num_connectable = board
+            .iter()
+            .flatten()
+            .filter(|&&t| t != Trace::Obstruction)
+            .count();
+
+        let coordinates = board
+            .iter()
+            .enumerate()
+            .flat_map(|(row, traces)| {
+                traces
+                    .iter()
+                    .enumerate()
+                    .map(move |(col, _)| Cell(row, col))
+            })
+            .collect::<Vec<_>>();
+
+        Mainboard {
+            board,
+            num_connectable,
+            coordinates: coordinates.into(),
+        }
     }
 }
 
@@ -335,18 +516,18 @@ LJLJL----J";
         let mut t0 = Trace::Horizontal;
         let mut t1 = Trace::Horizontal;
 
-        assert!(Trace::connectable(&t0, &t1, Direction::LEFT));
-        assert!(Trace::connectable(&t0, &t1, Direction::RIGHT));
+        assert!(t0.connectable(Direction::LEFT, &t1));
+        assert!(t0.connectable(Direction::RIGHT, &t1));
 
-        assert!(!Trace::connectable(&t0, &t1, Direction::ABOVE));
-        assert!(!Trace::connectable(&t0, &t1, Direction::BELOW));
+        assert!(!t0.connectable(Direction::ABOVE, &t1));
+        assert!(!t0.connectable(Direction::BELOW, &t1));
 
         t0 = Trace::Corner(Direction::ABOVE_RIGHT);
-        assert!(Trace::connectable(&t1, &t0, Direction::LEFT));
-        assert!(!Trace::connectable(&t1, &t0, Direction::RIGHT));
+        assert!(t1.connectable(Direction::LEFT, &t0));
+        assert!(!t1.connectable(Direction::RIGHT, &t0));
 
         t1 = Trace::Vertical;
-        assert!(Trace::connectable(&t1, &t0, Direction::BELOW));
-        assert!(!Trace::connectable(&t1, &t0, Direction::ABOVE));
+        assert!(t1.connectable(Direction::BELOW, &t0));
+        assert!(!t1.connectable(Direction::ABOVE, &t0));
     }
 }
