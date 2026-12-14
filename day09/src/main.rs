@@ -367,7 +367,9 @@ impl Mainboard {
     }
 
     fn repair(&mut self) {
-        let branch = |board: &Mainboard, stack: &mut Vec<(Mainboard, Cell, Vec<Cell>)>| -> bool {
+        let branch = |board: Mainboard,
+                      stack: &mut Vec<(Mainboard, Cell, Vec<Cell>)>|
+         -> Option<Mainboard> {
             if let Some(d) = board.get_damaged() {
                 let Cell(br, bc) = *d.first().unwrap();
                 let placeables = board.placeables(Cell(br, bc));
@@ -378,14 +380,16 @@ impl Mainboard {
                     stack.push((attempt, Cell(br, bc), d.clone()));
                 }
 
-                true
+                None
             } else {
-                false
+                Some(board)
             }
         };
 
         let mut stack: Vec<(Mainboard, Cell, Vec<Cell>)> = Vec::new();
-        if !branch(self, &mut stack) {
+
+        let board = self.clone();
+        if branch(board, &mut stack).is_some() {
             return;
         }
 
@@ -395,14 +399,14 @@ impl Mainboard {
                     if board.is_shorted(cell) {
                         continue;
                     } else {
-                        if !branch(&board, &mut stack) {
+                        if let Some(board) = branch(board, &mut stack) {
                             self.board = board.board;
                             break;
                         }
                     }
                 }
                 Err(Deduction::Exhausted) => {
-                    if !branch(&board, &mut stack) {
+                    if let Some(board) = branch(board, &mut stack) {
                         self.board = board.board;
                         break;
                     }
