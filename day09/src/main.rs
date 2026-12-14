@@ -359,7 +359,6 @@ impl Mainboard {
             .copied()
             .filter(|&Cell(row, col)| self.board[row][col] == Trace::Damaged)
             .collect::<Vec<Cell>>();
-
         if damaged.is_empty() {
             None
         } else {
