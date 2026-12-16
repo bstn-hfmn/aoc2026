@@ -1,6 +1,8 @@
 use ::std::{
-    collections::{HashMap, HashSet, VecDeque},
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap, HashSet, VecDeque},
     fmt::Display,
+    vec,
 };
 
 fn main() {
@@ -23,6 +25,13 @@ fn main() {
     }
 
     println!("Part 1: {product:}");
+
+    product = 1;
+    for region in &regions {
+        product *= region.shortest_path_broadcast().len();
+    }
+
+    println!("Part 2: {product}");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -35,7 +44,7 @@ enum Tile {
     Path,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Direction {
     Up,
     Down,
@@ -97,7 +106,7 @@ impl Display for Tile {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct Cell(usize, usize);
 
 #[derive(Debug)]
@@ -145,6 +154,93 @@ impl Region {
             Direction::Left,
         ]
         .map(|dir| Neighbour(dir, self.neighbour(cell, dir)))
+    }
+
+    fn step(&self, cell: Cell, direction: Direction) -> Cell {
+        match self.neighbour(cell, direction) {
+            Some(tile) if tile != Tile::Crystal => direction.offset(cell),
+            _ => cell,
+        }
+    }
+
+    fn distances(&self) -> HashMap<Cell, usize> {
+        let mut dist = HashMap::new();
+        let mut queue = VecDeque::new();
+
+        for shelter in self.cells(Tile::Shelter) {
+            dist.insert(shelter, 0);
+            queue.push_back(shelter);
+        }
+
+        while let Some(cell) = queue.pop_front() {
+            for direction in [
+                Direction::Up,
+                Direction::Down,
+                Direction::Right,
+                Direction::Left,
+            ] {
+                let next = self.step(cell, direction);
+                if !dist.contains_key(&next) {
+                    dist.insert(next, dist[&cell] + 1);
+                    queue.push_back(next);
+                }
+            }
+        }
+
+        dist
+    }
+
+    fn heuristic(&self, cells: &[Cell], distances: &HashMap<Cell, usize>) -> usize {
+        cells.iter().map(|c| distances[c]).max().unwrap_or(0)
+    }
+
+    fn shortest_path_broadcast(&self) -> Vec<Direction> {
+        let distances = self.distances();
+        let robots = self.cells(Tile::Robot);
+
+        let mut best: HashMap<Vec<Cell>, usize> = HashMap::from([(robots.clone(), 0)]);
+        let mut heap = BinaryHeap::new();
+
+        heap.push(Reverse((
+            self.heuristic(&robots, &distances),
+            0,
+            robots,
+            vec![],
+        )));
+
+        while let Some(Reverse((_, steps, cells, trace))) = heap.pop() {
+            if steps > best[&cells] {
+                continue;
+            }
+
+            if self.heuristic(&cells, &distances) == 0 {
+                return trace;
+            }
+
+            for direction in [
+                Direction::Up,
+                Direction::Down,
+                Direction::Right,
+                Direction::Left,
+            ] {
+                let moved: Vec<Cell> = cells.iter().map(|&c| self.step(c, direction)).collect();
+                let steps = steps + 1;
+
+                if best.get(&moved).is_none_or(|&old| steps < old) {
+                    best.insert(moved.clone(), steps);
+
+                    let h = steps + self.heuristic(&moved, &distances);
+                    heap.push(Reverse((
+                        h,
+                        steps,
+                        moved,
+                        [trace.as_slice(), &[direction]].concat(),
+                    )));
+                }
+            }
+        }
+
+        vec![]
     }
 
     fn shortest_paths(&self) -> Vec<Vec<Direction>> {
